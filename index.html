@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>METRO RUNNER: ULTRA</title>
+    <script src="https://game-cdn.poki.com/scripts/v2/poki-sdk.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;900&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Orbitron', sans-serif; touch-action: none; }
+        #ui { position: absolute; top: 20px; left: 0; width: 100%; text-align: center; color: #00f2ff; pointer-events: none; z-index: 5; }
+        .stat-box { display: inline-block; background: rgba(0, 242, 255, 0.1); border: 1px solid #00f2ff; padding: 10px 20px; border-radius: 5px; backdrop-filter: blur(5px); margin: 0 5px; }
+        #overlay, #shop-menu { position: absolute; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; background: radial-gradient(circle, rgba(20,20,30,0.9) 0%, rgba(0,0,0,1) 100%); z-index: 10; color: white; }
+        #shop-menu { display: none; z-index: 15; background: rgba(0,0,0,0.95); }
+        .btn { padding: 15px 40px; font-size: 18px; background: #00f2ff; border: none; color: #000; cursor: pointer; font-weight: 900; clip-path: polygon(10% 0, 100% 0, 90% 100%, 0% 100%); transition: 0.3s; margin: 10px; min-width: 200px; }
+        .btn:hover { background: #ff00ff; color: white; transform: scale(1.05); }
+        .shop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 20px 0; }
+    </style>
+</head>
+<body>
+
+    <div id="ui" style="display:none">
+        <div class="stat-box">
+            <div style="font-size: 10px; opacity: 0.7;">DISTANCE</div>
+            <div id="score" style="font-size: 24px; font-weight: 900;">0</div>
+        </div>
+        <div class="stat-box">
+            <div style="font-size: 10px; opacity: 0.7;">CREDITS</div>
+            <div id="coins" style="font-size: 24px; font-weight: 900;">0</div>
+        </div>
+    </div>
+
+    <div id="overlay">
+        <h1 style="letter-spacing: 10px; font-size: clamp(30px, 8vw, 60px); text-shadow: 0 0 20px #00f2ff; text-align:center;">METRO<br>RUNNER</h1>
+        <button class="btn" onclick="requestStart()">INITIALIZE</button>
+        <button class="btn" style="background: #555; color: white;" onclick="toggleShop(true)">UPGRADES</button>
+    </div>
+
+    <div id="shop-menu">
+        <h2 style="color: #ff00ff; letter-spacing: 5px;">CYBER SHOP</h2>
+        <div id="shop-credits-display" style="font-size: 20px; margin-bottom: 10px;">CREDITS: 0</div>
+        <div class="shop-grid">
+            <button class="btn" onclick="buyColor(0x00f2ff, 0)">CYAN (OWNED)</button>
+            <button class="btn" onclick="buyColor(0xff00ff, 500)">MAGENTA (500)</button>
+            <button class="btn" onclick="buyColor(0xffff00, 1000)">YELLOW (1000)</button>
+            <button class="btn" style="background: #00ff00;" onclick="watchAdForCredits()">+100 FREE (AD)</button>
+        </div>
+        <button class="btn" style="background: #ff0000; color: white;" onclick="toggleShop(false)">BACK</button>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        let scene, camera, renderer, player, limbs = {};
+        let obstacles = [], cityChunks = [];
+        let gameActive = false, speed = 1.2, score = 0, lane = 1;
+        const LANES = [-4.5, 0, 4.5];
+        let vVel = 0, isGrounded = true;
+
+        // Persistent Data (Saves Progress)
+        let coinCount = parseInt(localStorage.getItem('metroCredits')) || 0;
+        let activeColor = parseInt(localStorage.getItem('metroColor')) || 0x00f2ff;
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x050510, 0.012);
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            document.body.appendChild(renderer.domElement);
+
+            const hemiLight = new THREE.HemisphereLight(0x00f2ff, 0xff00ff, 0.6);
+            scene.add(hemiLight);
+            
+            buildPlayer();
+            updatePlayerColor(activeColor);
+            for(let i=0; i<15; i++) spawnChunk(-i * 40);
+
+            initInput(); // Mobile & Keyboard Controls
+            window.addEventListener('resize', onWindowResize);
+            animate();
+        }
+
+        function buildPlayer() {
+            player = new THREE.Group();
+            const armorMat = new THREE.MeshStandardMaterial({ color: 0x111111, metalness: 1, roughness: 0.2 });
+            const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 0.8), armorMat);
+            torso.position.y = 1.4;
+            
+            const head = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), armorMat);
+            head.position.y = 0.7;
+            const visor = new THREE.Mesh(new THREE.PlaneGeometry(0.35, 0.15), new THREE.MeshStandardMaterial({ emissiveIntensity: 5 }));
+            visor.name = "neon_part";
+            visor.position.set(0, 0, 0.21);
+            head.add(visor);
+            torso.add(head);
+
+            const lGeo = new THREE.CapsuleGeometry(0.12, 0.6);
+            limbs.legL = new THREE.Mesh(lGeo, armorMat); limbs.legL.position.set(-0.25, -0.6, 0); torso.add(limbs.legL);
+            limbs.legR = new THREE.Mesh(lGeo, armorMat); limbs.legR.position.set(0.25, -0.6, 0); torso.add(limbs.legR);
+            limbs.armL = new THREE.Mesh(lGeo, armorMat); limbs.armL.position.set(-0.5, 0.2, 0); torso.add(limbs.armL);
+            limbs.armR = new THREE.Mesh(lGeo, armorMat); limbs.armR.position.set(0.5, 0.2, 0); torso.add(limbs.armR);
+
+            player.add(torso);
+            scene.add(player);
+        }
+
+        function spawnChunk(z) {
+            const chunk = new THREE.Group();
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(20, 40), new THREE.MeshStandardMaterial({color: 0x050505}));
+            floor.rotation.x = -Math.PI/2;
+            const grid = new THREE.GridHelper(40, 10, 0x00f2ff, 0x222222);
+            grid.rotation.x = -Math.PI/2;
+            chunk.add(floor);
+            chunk.add(grid);
+            chunk.position.z = z;
+            scene.add(chunk);
+            cityChunks.push(chunk);
+        }
+
+        // --- INPUT SYSTEMS ---
+        function initInput() {
+            let touchStartX = 0, touchStartY = 0;
+            window.addEventListener('touchstart', e => {
+                touchStartX = e.touches[0].clientX;
+                touchStartY = e.touches[0].clientY;
+            });
+            window.addEventListener('touchend', e => {
+                if(!gameActive) return;
+                const dx = e.changedTouches[0].clientX - touchStartX;
+                const dy = e.changedTouches[0].clientY - touchStartY;
+                if(Math.abs(dx) > Math.abs(dy)) {
+                    if(dx > 40 && lane < 2) lane++;
+                    if(dx < -40 && lane > 0) lane--;
+                } else if(dy < -40 && isGrounded) { vVel = 0.35; isGrounded = false; }
+            });
+            window.onkeydown = (e) => {
+                if(!gameActive) return;
+                if(e.key === "ArrowLeft" && lane > 0) lane--;
+                if(e.key === "ArrowRight" && lane < 2) lane++;
+                if((e.key === "ArrowUp" || e.key === " ") && isGrounded) { vVel = 0.35; isGrounded = false; }
+            };
+        }
+
+        // --- POKI SDK & FLOW ---
+        window.requestStart = () => {
+            PokiSDK.gameplayStart();
+            gameActive = true;
+            score = 0;
+            document.getElementById('overlay').style.display = 'none';
+            document.getElementById('ui').style.display = 'block';
+            document.getElementById('coins').innerText = coinCount;
+        };
+
+        function onGameOver() {
+            gameActive = false;
+            PokiSDK.gameplayStop();
+            localStorage.setItem('metroCredits', coinCount);
+            
+            PokiSDK.commercialBreak().then(() => {
+                document.getElementById('overlay').style.display = 'flex';
+                document.getElementById('ui').style.display = 'none';
+                obstacles.forEach(o => scene.remove(o));
+                obstacles = [];
+            });
+        }
+
+        // --- SHOP & REWARDED ADS ---
+        window.toggleShop = (show) => {
+            document.getElementById('shop-menu').style.display = show ? 'flex' : 'none';
+            document.getElementById('shop-credits-display').innerText = "CREDITS: " + coinCount;
+        };
+
+        window.buyColor = (hex, cost) => {
+            if(coinCount >= cost) {
+                coinCount -= cost;
+                activeColor = hex;
+                localStorage.setItem('metroCredits', coinCount);
+                localStorage.setItem('metroColor', hex);
+                updatePlayerColor(hex);
+                toggleShop(true);
+                alert("Equipment Updated!");
+            } else { alert("Insufficient Credits!"); }
+        };
+
+        window.watchAdForCredits = () => {
+            PokiSDK.rewardedBreak().then((success) => {
+                if(success) {
+                    coinCount += 100;
+                    localStorage.setItem('metroCredits', coinCount);
+                    toggleShop(true);
+                }
+            });
+        };
+
+        function updatePlayerColor(hex) {
+            player.traverse(child => {
+                if(child.name === "neon_part") {
+                    child.material.color.setHex(hex);
+                    child.material.emissive.setHex(hex);
+                }
+            });
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if(gameActive) {
+                const t = Date.now() * 0.01 * speed;
+                limbs.legL.rotation.x = Math.sin(t) * 1.2;
+                limbs.legR.rotation.x = -Math.sin(t) * 1.2;
+
+                if(!isGrounded) {
+                    vVel -= 0.018;
+                    player.position.y += vVel;
+                    if(player.position.y <= 0) { player.position.y = 0; isGrounded = true; }
+                }
+
+                player.position.x += (LANES[lane] - player.position.x) * 0.15;
+                cityChunks.forEach(c => {
+                    c.position.z += speed;
+                    if(c.position.z > 40) c.position.z -= 15 * 40;
+                });
+
+                obstacles.forEach((o, i) => {
+                    o.position.z += speed;
+                    if(player.position.distanceTo(o.position) < 2) onGameOver();
+                    if(o.position.z > 20) { 
+                        scene.remove(o); 
+                        obstacles.splice(i,1); 
+                        coinCount += 5; // Earn credits by dodging
+                    }
+                });
+
+                if(Math.random() < 0.04) {
+                    const obs = new THREE.Mesh(new THREE.BoxGeometry(4, 2.5, 2), new THREE.MeshStandardMaterial({color: 0x111111, emissive: 0xff00ff}));
+                    obs.position.set(LANES[Math.floor(Math.random()*3)], 1.25, -200);
+                    scene.add(obs); obstacles.push(obs);
+                }
+
+                score += speed * 0.1;
+                document.getElementById('score').innerText = Math.floor(score);
+                document.getElementById('coins').innerText = coinCount;
+                
+                camera.position.set(player.position.x * 0.4, 6, 15);
+                camera.lookAt(player.position.x, 2, -5);
+            }
+            renderer.render(scene, camera);
+        }
+
+        // Initialize Poki SDK
+        PokiSDK.init().then(() => init()).catch(() => init());
+    </script>
+</body>
+</html>
